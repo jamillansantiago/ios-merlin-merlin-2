@@ -1430,3 +1430,57 @@ v33 full-panel confirmation):
   `9196e7a9d5f1a427b48e2f2ad3d9ccc549ac326dba909c417fa4b0f36e74333e`,
   payload `be84cb12…` (contains all 0095 markers), cmdline
   `... noprogress msdcprobe=1`. Not yet flashed.
+
+### Session 2026-11-26 (fork: jamillansantiago/ios-merlin-merlin-2)
+
+Working repo is the user's fork `jamillansantiago/ios-merlin-merlin-2`
+(the original is read-only for this account). It previously had zero Actions
+workflows registered despite containing the YAML files; empty commit
+`0936c4c` triggered discovery, after which all four workflows were visible.
+
+- **Patch 0096 reviewed** (`xnu/patches/0096-merlin-timer-delivery.patch`,
+  commit `c87281a`, unbuilt at session start): runtime timer-source selection
+  in `pe_init_fiq` (virtual PPI 27 vs physical PPI 30, probed via ISTATUS +
+  GICR ISPENDR0), GICR frame sanity (skip all-zero/all-ones TYPER), bounded
+  WAKER spin, Group-0 FIQ acknowledge/completion in `sleh.c`, decrementer
+  arming through `sweet_timer_is_phys`, and three new `MERLIN TIMER:` kprintf
+  markers. `tools/validate-repo.py`: 94 patches OK (0001–0096, 0084/0086
+  retired), 27 Python + 8 shell scripts OK.
+- **xnu CI run `45891507738` (workflow_dispatch, DEVELOPMENT/SWEET, 13.5,
+  keep_going=true): GREEN.** Steps `Fail if a numbered SWEET patch was
+  silently skipped` and `Fail if the build produced no kernel` both passed,
+  so 0096 really applied (the v56 skip-guard lesson). Kernel
+  `xnu/out/kernel.development.sweet` SHA256
+  `ba6566451b0d72f43e5a441569a62cf0516cda89b02e9fe4b0cd44389c60887a`
+  (17,239,280 B). `strings` confirms all three new `MERLIN TIMER:` markers
+  plus the 0093–0095 diagnostics are in the binary.
+- **shim CI run `45891997859`: GREEN**, artifact SHA256
+  `288cf8b168d62a9232c32ed9b33ea65bf50dcc63f85db17cd721b42287e2778a`
+  (151,552 B) — the same shim used by the field-tested v49/v53a images.
+- **v59 image built locally** — `out/shim-boot-merlin-v59-timer.img`, SHA256
+  `c27f8c717c6cd2ae926dfd8e743c689451574fae4c309ff5460952697defda8a`
+  (16,822,272 B), payload `74cc8d2f…` (`out/payload-v59.bin`), ADT `dbe93043…`
+  (10,212 B), cmdline `debug=0xc serial=3 cpus=1 keepsyms=1
+  -enable_kprintf_spam -noprogress msdcprobe=1`. `verify-bootimg.py` PASS 7/7.
+  Expected new panel lines: `MERLIN TIMER: gicr=… intid=… phys=… istatus=…
+  vpend=… ppend=…` in `pe_init_fiq` (above the frontier, inside the visible
+  window) and up to three `MERLIN TIMER: tick N intid=… base=…` lines if
+  interrupt delivery actually works. The existing 0094/0095 MSDC/FB
+  markers are unchanged.
+- **Known deviation, not yet on-device validated:** the phone-derived
+  `backup/boot.img` + `dtb/stock-merlin.dtb` (DTB hash `26afaecd…` in the
+  v53a notes) are NOT present on this Linux machine. v59 used a local stock
+  MIUI 12.5.4.0 Global (`V12.5.4.0.RJOMIXM`) `boot.img` (SHA256
+  `8e7f156a…`) as the header clone and its extracted FDT (exactly 181,203 B,
+  SHA256 `50e9f024c835c5086a29c950d8d8ed7f4661990b984b4fa24d0474ca54fa6470`).
+  The size matches the phone's DTB but the hash does not, and the v52 image
+  built from a different stock ROM bootlooped. Treat v59 as format-correct
+  but **unproven on hardware**; if it loops, re-pack with the phone's own
+  backup before blaming kernel 0096.
+- **Not flashed.** No device attached (`adb`/`fastboot` list empty) and the
+  device rule requires explicit confirmation at flash time. Status of the
+  port is unchanged: no userland, timer wall eMMC/MSDC milestone M2 still
+  open. Next action: connect the phone, verify vbmeta disable bits, flash
+  v59 only with user confirmation, photograph the panel, read the
+  `MERLIN TIMER:` verdict, then re-pack with the phone's own header/DTB if
+  the boot loops.
