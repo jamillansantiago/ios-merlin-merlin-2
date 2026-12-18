@@ -1535,3 +1535,15 @@ workflows registered despite containing the YAML files; empty commit
   after the build (~7.1 GiB freed; re-extractable from the IPSW in the repo).
   The temporary sparse repair chunk `/tmp/tail_fix.simg` was removed; the
   recipe above reproduces it from the rootfs image if ever needed.
+- **Fastboot log extraction (2026-12-18)**: `fastboot oem dump_pllk_log`
+  works on this LK and prints the current preloader/LK log over USB
+  (`OKAY`); full output saved (gitignored) at
+  `out/merlin-lk-log-20261218.txt` (7340 lines). It is the LK/fastboot boot
+  log, not a TWRP/kernel log: it shows `[FASTBOOT] reboot to boot loader`,
+  `boot_reason = 4` (`oem fbreason` -> `reboot bootloader`), the unlocked
+  state, and `kedump` loading `SYS_PSTORE_RAW`/`SYS_RAMCONSOLE_RAW` from
+  `expdb` with prior RAM_CONSOLE `wdt_status 0x2, fiq_step 0x21,
+  exp_type 0x2` (a watchdog/FIQ crash record from an earlier boot). The
+  pstore payload itself is not printed and `fastboot fetch` is unsupported,
+  so kernel/TWRP logs cannot be pulled through fastboot with the commands
+  found so far; recovery+ADB or another `oem` dump path would be required.
