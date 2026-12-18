@@ -1484,3 +1484,54 @@ workflows registered despite containing the YAML files; empty commit
   v59 only with user confirmation, photograph the panel, read the
   `MERLIN TIMER:` verdict, then re-pack with the phone's own header/DTB if
   the boot loops.
+
+### Session 2026-12-18: iOS 16.5 rootfs built and flashed with v60; boot flashed and rebooted
+
+- **Device**: `fastboot devices` -> `06502f0c0405`, unlocked + critical unlocked, `max-download-size=0x8000000`, `userdata=0x1aaecf8000` (106.8 GiB), `partition-type:userdata=ext4`, slot-count=0. `fastboot fetch` unsupported. `backup/stock-boot.img` remains the only restore image on this machine.
+- **IPSW 16.5 (20F66) DMGs extracted and rootfs built** into
+  `out/ios16-root-20F66-merlin.img` (16 GiB HFSX journaled, macOS/XNU
+  ownership/modes preserved via `tools/mkiosroot.sh` from OS/SystemOS/AppOS
+  DMGs). 184,158 files, 137,221 folders, 1,141,255 free blocks. SHA256
+  `b0b0c58d262d3e4fdd76320824ba3493f0c25d624d560952852099951f263c39`.
+  Contains the valid iOS 16.5 tree, cryptexes under
+  `/private/preboot/Cryptexes`, dyld cache hard links, logd dirs, system keybag.
+- **fsck false positive identified**: `fsck.hfsplus -f -n` reports `invalid
+  primary VHB at 2 result 35` / “Volume header needs minor repair (1, 0)”,
+  but the same result reproduces on a freshly `mkfs.hfsplus -s -J` empty
+  16 GiB image. Source check: result 35 is `EDEADLK` from hfsprogs' own block
+  cache in check mode (not an HFS header problem). `fsck.hfsplus -f -y` says
+  volume appears OK and changes nothing; primary and alternate VHB match and
+  the volume mounts. Do not “repair” the header because of this message.
+- **Boot image v60** built with kernel 0096 (`ba656645…`), shim `288cf8b1…`,
+  payload `f73382c0…`, ADT `dbe93043…`, local stock header/DTB, cmdline
+  `debug=0xc serial=3 cpus=1 keepsyms=1 -enable_kprintf_spam -noprogress
+  msdcprobe=1 rd=msdcroot0`; `verify-bootimg.py` PASS 7/7. SHA256
+  `f600c15c05b9de06fadfc025c53e82cf94b264e573da21e261bb1d057ed43c8f`.
+  Flashed to `boot` OKAY (0.7 s).
+- **userdata flash**: `fastboot flash userdata out/ios16-root-20F66-merlin.img`
+  sent 92 sparse chunks; chunks 1–91 OK, chunk 92/92 `Writing 'userdata'
+  FAILED (remote: 'sparse image write failure')`. Diagnosis: chunk 92 had a
+  single `CHUNK_TYPE_FILL` of 1,141,255 blocks (4,674,580,480 bytes > 4 GiB);
+  the MediaTek LK sparse writer's 32-bit size math rejects it. Previous
+  chunks had smaller fills and succeeded.
+- **Targeted tail repair**: rebuilt chunk 92 as `/tmp/tail_fix.simg`
+  (87,700,256 B, SHA256
+  `8b26c51028199edbe96dc35250ec260fd853f6d32d752b034da35833fce8a1e2`,
+  348 chunks; leading DONT_CARE to block 3,031,088 = 11.56 GiB) splitting the
+  giant FILL into `570,627 blocks FILL + 1 block RAW zero + 570,627 blocks
+  FILL`; validated total_blocks = 4,194,304 and max fill < 4 GiB. Flashed
+  standalone (`Sending 'userdata' (85,644 KB) OKAY`, `Writing 'userdata'
+  OKAY` 62.5 s). This rewrites blocks 3,031,088..4,194,303 at absolute
+  offsets via sparse DONT_CARE, completing the 16 GiB HFSX image. The
+  `userdata` partition is still 106.8 GiB; HFS volume is 16 GiB and ignores
+  the remainder.
+- **Rebooted** with `fastboot reboot` OKAY; after 12 s neither `fastboot` nor
+  `adb` lists the phone (expected if kernel has no userspace USB/adb), screen
+  photo is the next observation. Status: rootfs+v60 are now on the phone, but
+  the 0096 timer wall and M2 MSDC root driver remain open, so the screen may
+  still stop at `SWEET BATTERY: static fallback` / kernel log; rootfs flash is
+  staging, not proof of userspace bring-up.
+- Build artifacts: DMGs in `/home/joseantonio/build-ios16.5/` were deleted
+  after the build (~7.1 GiB freed; re-extractable from the IPSW in the repo).
+  The temporary sparse repair chunk `/tmp/tail_fix.simg` was removed; the
+  recipe above reproduces it from the rootfs image if ever needed.
