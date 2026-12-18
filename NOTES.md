@@ -1547,3 +1547,23 @@ workflows registered despite containing the YAML files; empty commit
   pstore payload itself is not printed and `fastboot fetch` is unsupported,
   so kernel/TWRP logs cannot be pulled through fastboot with the commands
   found so far; recovery+ADB or another `oem` dump path would be required.
+- **v60 boot log reported by user (screen excerpt)**: zone-init/VM
+  bootstrap -> SUBSYS 8/9/11/12/13/14/15/16 -> `SWEET PRNG`, `SWEET
+  pthread`, `SWEET AMFI: built-in interface registered (XML entitlements)`.
+  No `SWEET PHASE: pre-matching diagnostics`, `MERLIN MSDC:`, `MERLIN
+  GIC:`, trust-cache line, or `SWEET BATTERY` in the excerpt. Need to
+  confirm whether AMFI is truly the last line (static screen) or whether a
+  panic screen follows. If static there, the stall is between the AMFI
+  EARLY_BOOT hook and `trust_cache_runtime_init()` (`spllo`,
+  `initialize_screen`, commpage, `mac_policy_initmach`,
+  `vnguard_policy_init`), which are silent; `MERLIN TIMER: gicr=...`
+  printed earlier and is gone under 0087 clear-on-wrap.
+- **Caveat found in 0096**: `sleh_irq` prints `MERLIN TIMER: tick ...` on
+  the first timer IRQ while IRQs are disabled; in this DEVELOPMENT kernel
+  `console_io_allowed()` panics on console I/O with IRQs off once
+  `startup_phase >= EARLY_BOOT` unless boot arg `nointr_consio=1`
+  (`allow_printf_from_interrupts_disabled_context`) is set. v60 cmdline
+  does not set it, so a real timer IRQ right after `spllo()` would turn
+  into a console panic before/around the first tick line. `nointr_consio`
+  exists in `out/payload-v60.bin`. If a static screen is confirmed, add
+  markers around the silent post-AMFI steps in a follow-up kernel.
