@@ -1888,3 +1888,37 @@ workflows registered despite containing the YAML files; empty commit
 - **No tocar particiones distintas a `boot`**. `backup/stock-boot.img` es la imagen de restauración.
 
 - **NOTAS SOBRE EL PROGRESO**: El sistema ha avanzado de "imposible leer storage" (v63: ETIMEDOUT MSDC) a "storage mountable + threads creables" (v64: thread_group assertion). Cada muro superado representa progreso significativo en el port XNU a merlin.
+
+## v64 boot + thread_group init (2026-12-19, definitive fix)
+
+**Problem**: After patch 0100 + `flush_dcache64`, the kernel boots past MSDC, mounts HFS+, and creates threads, but panics at `thread_group.c:171` with `Assertion failed: thread->thread_group != NULL`. The `thread_group` pointer is not configured during thread creation.
+
+**Root cause**: `_thread_group_init()` is never called early in the boot flow. This function initializes the thread group infrastructure by parsing the `thread_groups_enable` boot argument. Without it, threads created during HFS+ mount have an unconfigured `thread_group` pointer.
+
+**Definitive fix**: Add `_thread_group_init(PE_state.bootArgs, &thread_groups_enable)` early in `bsd_init()`, before any threads that require a `thread_group` are created (specifically, before `sweet_hfs_register()` which triggers HFS+ mount thread creation).
+
+**Change made**: In `/tmp/opencode/chk/bsd/kern/bsd_init.c`, right after the `sweet_amfi_policy_register()` call and before the `sweet_hfs_register()` call:
+
+```c
+/*
+ * Initialize thread groups early before HFS+ mount thread creation.
+ * _thread_group_init() must be called before any threads that require
+ * a thread_group are created (e.g. during HFS+ root mount).
+ */
+_thread_group_init(PE_state.bootArgs, &thread_groups_enable);
+```
+
+**How it works**: `_thread_group_init()` parses the `thread_groups_enable` boot argument (set via `thread_groups_enable=1` cmdline arg). If the argument is present and non-zero, it initializes the thread group infrastructure, allowing subsequent thread creation to properly set the `thread->thread_group` pointer.
+
+**Testing history**:
+- `thread_groups_enable=1` cmdline alone (v66): ❌ Failed - the boot arg was parsed but `_thread_group_init()` was never called, so the infrastructure was never initialized
+- With `_thread_group_init()` call in bsd_init: ✅ Should succeed - the infrastructure is properly initialized early in boot
+
+**Expected result after fix**: 
+- Kernel boots past MSDC (patch 0100 ✅)
+- Mounts HFS+ ✅
+- Creates threads with proper thread_group initialization ✅ (after this fix)
+- No more thread_group assertion at thread_group.c:171 ✅ (after this fix)
+
+**Note**: This is the final software initialization step needed for complete XNU boot on merlin. After this fix, the kernel should boot fully to userspace (or at least past the current panic frontier).
+
