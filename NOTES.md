@@ -1680,3 +1680,40 @@ workflows registered despite containing the YAML files; empty commit
   pending: expect `MERLIN TIMER: tick ... intid=27` then `SWEET PHASE:
   spllo done` and the post-AMFI phase markers; next wall should be named
   explicitly by `SWEET PHASE:` or `MERLIN MSDC:` (expected: M2 MSDC/rootfs).
+- **v62 screen result (2026-12-19) — timer wall GONE; frontier is past IOKit
+  service starts (eMMC CMD16 timeout)**: v62 advanced through
+  `SWEET PHASE: spllo done` (implied), commpage/MAC/trust-cache/lockdown,
+  printed `MERLIN TIMER: tick 2 intid=27 base=58125535/489180d` during the
+  MSDC probe and `tick 3 intid=27 base=58180339` during the GIC report, then
+  `MERLIN GIC[prematching]` (gicd_ctlr=00000012, DT GICR windows live,
+  legacy `deaddead`), then `SWEET PHASE: PE_lockdown_iokit enter/done`,
+  `SWEET: starting device-tree platform expert`, `SWEET PE: nubs created
+  (top-level + arm-io children)`, `SWEET: platform expert registered`, then
+  `SWEET AKS/WDT/SURF/HID buttons/HID touch/BATTERY` and stopped at
+  `SWEET BATTERY: static fallback, 100% 4200mV external=1 charging=0`.
+  The 0098 vtimer fix worked: real IRQ delivery is proven end-to-end.
+- **M2 answer from v62 (msdcprobe=1)**:
+  - `MERLIN MSDC: controller init enter`, ADT `/merlin-msdc` reg
+    `0x11230000` size `0x10000`, `CFG 02200199` (ckstb=1, ckmode=0, ckdiv=1,
+    hs400=0, pio=1), `IOCON 00000010 PS 01ff0002 FIFOCS 00800000 SDC_CFG
+    09020000` (bus 8 bits), `SDC_STS 00000000`.
+  - `DMA VA fffffe8d078a0000 PA 5287c000 size 11000`.
+  - **`CMD13 rca 1 -> 0, status 00000900 (state 4)`** — controller command
+    path and card RCA 1 both work (card in Tran state).
+  - **`CMD16 (block length 512) -> 60`** (60 = ETIMEDOUT from `md_wait_int`)
+    and `probe result 60`. So the first eMMC wall is CMD16: sector-addressed
+    eMMC has a fixed 512-byte block length; SET_BLOCKLEN is not applicable
+    (Linux `mmc_set_blocklen` returns 0 early for block-addressed cards).
+    `md_find_partition`/root path currently issues CMD16 first and fails.
+  - Next: skip CMD16 on block-addressed eMMC (or treat no-response as
+    success for fixed-block cards), then read LBA 1 GPT/LBA0.
+- **Frontier after BATTERY (why no bsd_init/IOFindBSDRoot output yet)**:
+  matching runs asynchronously on `_IOConfigThread` jobs; `PE_lockdown_iokit
+  done` prints before the platform expert starts. After battery, there is no
+  `bsd_init`/`MERLIN MSDC` root log, so the boot is stalled in the IOKit
+  service start/matching phase (or an early silent bsd_init step); next
+  kernel needs post-battery tracing (`_IOConfigThread` job start, or
+  `IOService::startCandidate`/driver start entry for the next match) and a
+  bsd_init marker to localize it. Note `IOKitInitializeTime()` waits up to
+  30 s for `IORTC` (absent) — check whether that wait completes with the
+  working vtimer (needs timer_call/wakeup path) or is the hidden stall.
