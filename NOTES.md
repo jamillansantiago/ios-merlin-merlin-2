@@ -1840,3 +1840,22 @@ workflows registered despite containing the YAML files; empty commit
   de zona RO del kernel.
 
 - **No tocar particiones distintas a `boot`**. `backup/stock-boot.img` es la imagen de restauración.
+- **v64 boot + panic HFS mount + thread creation (2026-12-19)**: tras flashear `out/shim-boot-merlin-v64-msdc-stop-pio.img`, el kernel bootue pasó `IOFindBSDRoot` (ya no ETIMEDOUT MSDC), alcanzó `bsd_init`, montó HFS+ y creó threads, pero panico en `thread_group.c:171 Assertion failed: thread->thread_group != NULL`.
+
+  Las direcciones simbolizadas rastrean el flujo:
+  `_panic_with_options` → `_thread_resolve_and_enforce_thread_group_hierarchy_if_needed.cold.1` (la assertion!) → `_sched_clutch_for_thread_group` → hilos scheduler → `_hfsUnmount` → `_hfs_MountHFSPlusVolume` → `_hfs_mountfs` → `_hfs_mount` → `_vfs_mountroot` → `_kernel_bootstrap_thread + 0x608` → panic.
+
+  Esto es un **progreso massivo**: el kernel pasó de "no puedo leer storage (ETIMEDOUT MSDC)" a "monta HFS+ y crea threads", pero falla en la jerarquía de grupos de threads durante la inicialización temprana.
+
+  Registros del panic:
+  - ESR: 0x96000005 (Data Abort)
+  - Far: 0x0000000000000000 (probablemente issue de cache/alineación después de PIO)
+  - pc: 0xffffffe0007352e74
+  - lr: 0xffffffe0007aa86b8 (panic_with_options)
+  - Registro x0-x27 mostrados en la pantalla
+
+- **Causa probable**: las lecturas PIO en `md_pio_read` pueden no invaliar el cache (`flush_dcache64`) después de transferir datos desde MSDC, causando que el kernel vea direcciones físicas incorrectas/antiguas. El patch 0100 tiene `flush_dcache64` en `md_dma_read` pero **puede que falte en `md_pio_read`**. Alternativamente, la estructura `thread_group` necesita inicialización explícita más temprano en `bsd_init` o `kernel_bootstrap`.
+
+- **Siguiente paso**: considerar agregar `flush_dcache64` en la ruta PIO de `md_pio_read`, o agregar inicialización de `thread_group` en `bsd_init`/`kernel_bootstrap` antes de montar HFS+. Probar reinstanteando con `md.use_pio` desactivado forzadamente para ver si el DMA puro resuelve el assertion.
+
+- **No tocar particiones distintas a `boot`**. `backup/stock-boot.img` es la imagen de restauración.
