@@ -1,0 +1,105 @@
+diff --git a/bsd/dev/merlin_msdc.c b/bsd/dev/merlin_msdc.c
+--- a/bsd/dev/merlin_msdc.c
++++ b/bsd/dev/merlin_msdc.c
+@@ -7,7 +7,8 @@
+  * boot image from that eMMC, so the MSDC0 controller is already clocked, the
+  * card is already initialised (bus width, timing and pad tuning included) and
+  * left in the transfer state. This driver reuses that state: it takes the
+- * interrupt mask down, issues polled commands (CMD13/CMD16/CMD17/CMD18) and
++ * interrupt mask down, issues polled commands (CMD13/CMD17/CMD18; CMD16 is
++ * skipped: sector-addressed eMMC has a fixed 512-byte block length) and
+  * programmes the controller's own GPD/BD descriptor DMA into one physically
+  * contiguous bounce buffer.
+  *
+@@ -529,12 +530,13 @@
+ 	uint32_t nent, esz;
+ 	int error;
+ 
+-	/* CMD16: block length 512, then read LBA 1 (the GPT header). */
+-	error = md_command(16 | (MSDC_RESP_R1 << 7), MSDC_BLOCK, 1, NULL);
+-	if (error) {
+-		printf("MERLIN MSDC: CMD16 (set block length) failed: %d\n", error);
+-		return error;
+-	}
++	/*
++	 * No CMD16: this eMMC is high-capacity/sector-addressed, whose block
++	 * addressing uses fixed 512-byte blocks, so SET_BLOCKLEN is not
++	 * applicable (Linux mmc_set_blocklen returns 0 early for
++	 * mmc_card_blockaddr cards). v62's CMD16 timed out (60) although
++	 * CMD13 worked; go straight to LBA 1 (the GPT header).
++	 */
+ 	error = md_read_sectors(1, 1);
+ 	if (error) {
+ 		printf("MERLIN MSDC: GPT header read failed: %d\n", error);
+@@ -808,10 +810,7 @@
+ 	lck_mtx_lock(&merlin_msdc_lock);
+ 	int error = md_controller_start();
+ 	if (!error) {
+-		error = md_command(16 | (MSDC_RESP_R1 << 7), MSDC_BLOCK, 1, NULL);
+-		printf("MERLIN MSDC: CMD16 (block length 512) -> %d\n", error);
+-	}
+-	if (!error) {
++		printf("MERLIN MSDC: skipping CMD16 (sector-addressed eMMC, fixed 512-byte block)\n");
+ 		error = md_read_sectors(0, 1);
+ 		const uint8_t *b = (const uint8_t *)(md.dma + DMA_BUF);
+ 		printf("MERLIN MSDC: LBA0 read -> %d, %02x %02x %02x %02x %02x %02x %02x %02x  %02x %02x %02x %02x %02x %02x %02x %02x\n",
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -498,7 +498,13 @@
+ #define bsd_init_kprintf(x, ...)
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	printf("SWEET PHASE: bsd_init function enter\n");
++#endif
+ 	throttle_init();
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	printf("SWEET PHASE: bsd_init throttle_init done\n");
++#endif
+ 
+ 	printf(copyright);
+ 
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -48,6 +48,12 @@
+     "     'IOProbeScore'    = 10000:32;"
+     "   },"
+     "   {"
++    "     'IOClass'         = SweetCPU;"
++    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IONameMatch'     = 'ARM,v8';"
++    "     'IOProbeScore'    = 10000:32;"
++    "   },"
++    "   {"
+     "     'IOClass'         = AppleKeyStore;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = AppleKeyStore;"
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -822,11 +822,23 @@
+ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
+ 	 * at the latest
+ 	 */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	printf("SWEET PHASE: vm_set_restrictions enter\n");
++#endif
+ 	vm_set_restrictions(machine_info.max_cpus);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	printf("SWEET PHASE: vm_set_restrictions done\n");
++#endif
+ 
+ 
+ #if KPERF
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	printf("SWEET PHASE: kperf_init_early enter\n");
++#endif
+ 	kperf_init_early();
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	printf("SWEET PHASE: kperf_init_early done\n");
++#endif
+ #endif
+ 
+ 	/*
