@@ -1,0 +1,331 @@
+diff --git a/bsd/dev/merlin_msdc.c b/bsd/dev/merlin_msdc.c
+--- a/bsd/dev/merlin_msdc.c
++++ b/bsd/dev/merlin_msdc.c
+@@ -93,6 +93,7 @@
+ 
+ #define MSDC_FIFOCS_RXCNT       (0xffu << 0)
+ #define MSDC_FIFOCS_TXCNT       (0xffu << 16)
++#define MSDC_FIFOCS_CLR         (1u << 31)
+ 
+ #define SDC_CFG_BUSWIDTH        (0x3u << 16)
+ #define SDC_CFG_DTOC            (0xffu << 24)
+@@ -146,8 +147,11 @@
+ #define MSDC_BUSY_POLL          2000000u
+ 
+ #define MSDC_BLOCK              512u
+-#define BOUNCE_SIZE             (64u << 10)
+-#define BOUNCE_BLOCKS           (BOUNCE_SIZE / MSDC_BLOCK)
++/* 127 blocks = 65024 bytes: a single BD length is only 16 bits wide when
++ * the controller's 64 GiB DMA extension is not in use, so keep transfers
++ * strictly below 64 KiB. */
++#define BOUNCE_BLOCKS           127u
++#define BOUNCE_SIZE             (BOUNCE_BLOCKS * MSDC_BLOCK)
+ 
+ struct msdc_gpd {
+ 	uint32_t info;
+@@ -187,11 +191,16 @@
+ 	dev_t bdev;
+ 	bool ready;
+ 	bool claimed;
++	bool use_pio;                   /* PIO after the first DMA failure */
++	uint32_t diag_reads;            /* verbose checkpoints for first reads */
+ } md;
+ 
+ static LCK_GRP_DECLARE(merlin_msdc_grp, "merlin_msdc");
+ static LCK_MTX_DECLARE(merlin_msdc_lock, &merlin_msdc_grp);
+ 
++#define MSDC_TXDATA             0x18
++#define MSDC_RXDATA             0x1c
++
+ static inline uint32_t
+ md_rd(uint32_t off)
+ {
+@@ -245,12 +254,29 @@
+ 	md_wr(MSDC_INT, bits);
+ }
+ 
++/* Dump the failure state in two compact lines (serial console is precious). */
++static void
++md_dump_state(const char *tag, uint32_t opcode, uint32_t seen)
++{
++	struct msdc_gpd *gpd = (struct msdc_gpd *)(md.dma + DMA_GPD);
++	struct msdc_bd *bd = (struct msdc_bd *)(md.dma + DMA_BD);
++
++	printf("MERLIN MSDC: %s CMD%u seen %08x INT %08x INTEN %08x STS %08x CMD %08x ARG %08x RSP0 %08x\n",
++	    tag, opcode, seen, md_rd(MSDC_INT), md_rd(MSDC_INTEN), md_rd(SDC_STS),
++	    md_rd(SDC_CMD), md_rd(SDC_ARG), md_rd(SDC_RESP0));
++	printf("MERLIN MSDC: %s CFG %08x FIFO %08x PS %08x DMA_CFG %08x DMA_CTRL %08x SA %08x H4 %08x GPD %08x/%08x/%08x BD %08x/%08x/%08x\n",
++	    tag, md_rd(MSDC_CFG), md_rd(MSDC_FIFOCS), md_rd(MSDC_PS),
++	    md_rd(MSDC_DMA_CFG), md_rd(MSDC_DMA_CTRL), md_rd(MSDC_DMA_SA),
++	    md_rd(DMA_SA_H4BIT), gpd[0].info, gpd[0].ptr, gpd[0].data_len,
++	    bd[0].info, bd[0].ptr, bd[0].data_len);
++}
++
+ /* Wait for the command/data engines to go idle. Iteration-bounded. */
+ static int
+ md_wait_idle(void)
+ {
+ 	for (uint32_t i = 0; i < MSDC_BUSY_POLL; i++) {
+-		if (!(md_rd(SDC_STS) & SDC_STS_CMDBUSY)) {
++		if (!(md_rd(SDC_STS) & (SDC_STS_CMDBUSY | SDC_STS_SDCBUSY))) {
+ 			return 0;
+ 		}
+ 	}
+@@ -292,12 +318,143 @@
+ 	return error;
+ }
+ 
++/* CMD12 STOP_TRANSMISSION, with R1B and the controller's STOP bit. */
++static int
++md_stop_transmission(void)
++{
++	int error;
++
++	error = md_command(12 | (MSDC_RESP_R1B << 7) | MSDC_STOP_BIT, 0, 0, NULL);
++	if (error) {
++		printf("MERLIN MSDC: CMD12 stop failed %d (INT %08x SDC_STS %08x)\n",
++		    error, md_rd(MSDC_INT), md_rd(SDC_STS));
++		return error;
++	}
++	error = md_wait_idle();
++	if (error) {
++		printf("MERLIN MSDC: CMD12 stop busy (SDC_STS %08x)\n", md_rd(SDC_STS));
++	}
++	return error;
++}
++
++/*
++ * PIO fallback: keep the controller in the bootloader's FIFO mode, clear the
++ * FIFO and drain RXDATA. RXCNT is the number of bytes available in the FIFO.
++ */
++static int
++md_pio_read(uint64_t lba, uint32_t nblocks)
++{
++	uint32_t opcode = (nblocks > 1) ? 18 : 17;
++	uint32_t rawcmd, seen = 0, pending = 0, spin = 0;
++	uint32_t left = nblocks * (MSDC_BLOCK / 4);
++	volatile uint32_t *out = (volatile uint32_t *)(md.dma + DMA_BUF);
++	int error;
++
++	md_wr(MSDC_CFG, md_rd(MSDC_CFG) | MSDC_CFG_PIO);
++	md_wr(MSDC_FIFOCS, md_rd(MSDC_FIFOCS) | MSDC_FIFOCS_CLR);
++	for (uint32_t i = 0; i < MSDC_BUSY_POLL; i++) {
++		if (!(md_rd(MSDC_FIFOCS) & MSDC_FIFOCS_CLR)) {
++			break;
++		}
++	}
++	error = md_wait_idle();
++	if (error) {
++		printf("MERLIN MSDC: PIO card busy before CMD%u (SDC_STS %08x)\n",
++		    opcode, md_rd(SDC_STS));
++		return error;
++	}
++	md_int_clear(0xffffffffu);
++	md_wr(SDC_BLK_NUM, nblocks);
++	rawcmd = opcode | (MSDC_RESP_R1 << 7) |
++	    ((MSDC_BLOCK & 0xfff) << MSDC_BLKLEN_SHIFT) |
++	    ((nblocks > 1) ? MSDC_DTYPE_MULTI : MSDC_DTYPE_SINGLE);
++	md_wr(SDC_ARG, (uint32_t)lba);
++	md_wr(SDC_CMD, rawcmd);
++
++	error = md_wait_int(MSDC_INT_CMDRDY | MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR, &seen);
++	if (error) {
++		md_dump_state("PIO CMD no response", opcode, seen);
++		return error;
++	}
++	if (seen & MSDC_INT_CMDTMO) {
++		printf("MERLIN MSDC: PIO CMD%u timed out\n", opcode);
++		return ETIMEDOUT;
++	}
++	if (seen & MSDC_INT_RSPCRCERR) {
++		printf("MERLIN MSDC: PIO CMD%u response CRC error\n", opcode);
++		return EIO;
++	}
++	md_int_clear(seen & (MSDC_INT_CMDRDY | MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR));
++
++	while (left > 0) {
++		uint32_t ints = pending | md_rd(MSDC_INT);
++		uint32_t rx;
++
++		pending = ints;
++		if (ints & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR |
++		    MSDC_INT_DMA_GPDCSERR | MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_PROTECT)) {
++			md_dump_state("PIO data error", opcode, ints);
++			return (ints & MSDC_INT_DATTMO) ? ETIMEDOUT : EIO;
++		}
++		rx = md_rd(MSDC_FIFOCS) & MSDC_FIFOCS_RXCNT;
++		if (rx < 4) {
++			if (++spin > MSDC_CMD_POLL) {
++				md_dump_state("PIO data stalled", opcode, pending);
++				return ETIMEDOUT;
++			}
++			continue;
++		}
++		uint32_t words = rx >> 2;
++		if (words > left) {
++			words = left;
++		}
++		for (uint32_t i = 0; i < words; i++) {
++			*out++ = md_rd(MSDC_RXDATA);
++		}
++		left -= words;
++		spin = 0;
++	}
++
++	pending |= md_rd(MSDC_INT);
++	if (!(pending & (MSDC_INT_XFER_COMPL | MSDC_INT_DATTMO | MSDC_INT_DATCRCERR |
++	    MSDC_INT_DMA_GPDCSERR | MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_PROTECT))) {
++		uint32_t extra = 0;
++		error = md_wait_int(MSDC_INT_XFER_COMPL | MSDC_INT_DXFER_DONE |
++		    MSDC_INT_DATTMO | MSDC_INT_DATCRCERR | MSDC_INT_DMA_GPDCSERR |
++		    MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_PROTECT, &extra);
++		if (error) {
++			md_dump_state("PIO transfer stalled", opcode, pending);
++			return error;
++		}
++		pending |= extra;
++	}
++	md_int_clear(pending ? pending : 0xffffffffu);
++	if (pending & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) {
++		printf("MERLIN MSDC: PIO CMD%u data %s (INT %08x)\n", opcode,
++		    (pending & MSDC_INT_DATTMO) ? "timeout" : "CRC error", pending);
++		return (pending & MSDC_INT_DATTMO) ? ETIMEDOUT : EIO;
++	}
++	if (pending & (MSDC_INT_DMA_GPDCSERR | MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_PROTECT)) {
++		printf("MERLIN MSDC: PIO CMD%u DMA descriptor error (INT %08x)\n",
++		    opcode, pending);
++		return EIO;
++	}
++	if (nblocks > 1) {
++		error = md_stop_transmission();
++		if (error) {
++			return error;
++		}
++	}
++	return 0;
++}
++
+ /*
+  * Read nblocks 512-byte sectors at lba into the bounce buffer through the
+- * controller's GPD/BD DMA. CMD17 for one block, CMD18 for several.
++ * controller's GPD/BD DMA (or the PIO fallback once DMA has failed).
++ * CMD17 for one block, CMD18 for several.
+  */
+ static int
+-md_read_sectors(uint64_t lba, uint32_t nblocks)
++md_dma_read(uint64_t lba, uint32_t nblocks)
+ {
+ 	struct msdc_gpd *gpd = (struct msdc_gpd *)(md.dma + DMA_GPD);
+ 	struct msdc_bd *bd = (struct msdc_bd *)(md.dma + DMA_BD);
+@@ -359,17 +516,22 @@
+ 
+ 	error = md_wait_int(MSDC_INT_CMDRDY | MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR, &seen);
+ 	if (error) {
+-		printf("MERLIN MSDC: CMD%u no response (INT %08x)\n", opcode, seen);
++		md_dump_state("DMA CMD no response", opcode, seen);
+ 		return error;
+ 	}
+ 	if (seen & MSDC_INT_CMDTMO) {
+-		printf("MERLIN MSDC: CMD%u timed out\n", opcode);
++		md_dump_state("DMA CMD timeout", opcode, seen);
+ 		return ETIMEDOUT;
+ 	}
+ 	if (seen & MSDC_INT_RSPCRCERR) {
+-		printf("MERLIN MSDC: CMD%u response CRC error\n", opcode);
++		md_dump_state("DMA CMD CRC error", opcode, seen);
+ 		return EIO;
+ 	}
++	md_int_clear(seen & (MSDC_INT_CMDRDY | MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR));
++	if (md.diag_reads <= 3) {
++		printf("MERLIN MSDC: CMD%u cmd ok n=%u (INT %08x STS %08x)\n",
++		    opcode, nblocks, seen, md_rd(SDC_STS));
++	}
+ 
+ 	/* The data phase was waiting for us: arm the descriptors now. */
+ 	dma_cfg = md_rd(MSDC_DMA_CFG);
+@@ -387,8 +549,7 @@
+ 	    MSDC_INT_DATTMO | MSDC_INT_DATCRCERR | MSDC_INT_DMA_GPDCSERR |
+ 	    MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_PROTECT, &seen);
+ 	if (error) {
+-		printf("MERLIN MSDC: CMD%u data phase stalled (INT %08x DMA_CFG %08x)\n",
+-		    opcode, md_rd(MSDC_INT), md_rd(MSDC_DMA_CFG));
++		md_dump_state("DMA data stalled", opcode, seen ? seen : md_rd(MSDC_INT));
+ 	}
+ 	/* Stop the DMA engine and wait for it to acknowledge. */
+ 	md_wr(MSDC_DMA_CTRL, ctrl | MSDC_DMA_CTRL_STOP);
+@@ -399,22 +560,72 @@
+ 	}
+ 	md_int_clear(seen ? seen : 0xffffffffu);
+ 	if (error) {
++		if (nblocks > 1) {
++			(void)md_stop_transmission();
++		}
+ 		return error;
+ 	}
+ 	if (seen & (MSDC_INT_DATTMO | MSDC_INT_DATCRCERR)) {
+-		printf("MERLIN MSDC: CMD%u data %s (INT %08x)\n", opcode,
+-		    (seen & MSDC_INT_DATTMO) ? "timeout" : "CRC error", seen);
++		md_dump_state("DMA data error", opcode, seen);
++		if (nblocks > 1) {
++			(void)md_stop_transmission();
++		}
+ 		return (seen & MSDC_INT_DATTMO) ? ETIMEDOUT : EIO;
+ 	}
+ 	if (seen & (MSDC_INT_DMA_GPDCSERR | MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_PROTECT)) {
+-		printf("MERLIN MSDC: CMD%u DMA descriptor error (INT %08x)\n", opcode, seen);
++		md_dump_state("DMA desc error", opcode, seen);
++		if (nblocks > 1) {
++			(void)md_stop_transmission();
++		}
+ 		return EIO;
+ 	}
+ 	/* Invalidate what the device wrote before the CPU reads it. */
+ 	flush_dcache64(buf_pa, len, TRUE);
++	if (md.diag_reads <= 3) {
++		printf("MERLIN MSDC: CMD%u DMA xfer ok n=%u (INT %08x)\n",
++		    opcode, nblocks, seen);
++	}
++	if (nblocks > 1) {
++		error = md_stop_transmission();
++		if (error) {
++			return error;
++		}
++		if (md.diag_reads <= 3) {
++			printf("MERLIN MSDC: CMD%u DMA stop ok (STS %08x)\n",
++			    opcode, md_rd(SDC_STS));
++		}
++	}
+ 	return 0;
+ }
+ 
++static int
++md_read_sectors(uint64_t lba, uint32_t nblocks)
++{
++	int error;
++
++	if (nblocks == 0 || nblocks > BOUNCE_BLOCKS || lba > 0xffffffffull) {
++		return EINVAL;
++	}
++	md.diag_reads++;
++	if (!md.use_pio) {
++		error = md_dma_read(lba, nblocks);
++		if (!error) {
++			return 0;
++		}
++		printf("MERLIN MSDC: DMA read lba %llu n %u failed %d, retrying in PIO\n",
++		    lba, nblocks, error);
++		md.use_pio = true;
++	}
++	error = md_pio_read(lba, nblocks);
++	if (error) {
++		printf("MERLIN MSDC: PIO read lba %llu n %u failed %d\n",
++		    lba, nblocks, error);
++	} else if (md.diag_reads <= 3) {
++		printf("MERLIN MSDC: PIO read lba %llu n %u ok\n", lba, nblocks);
++	}
++	return error;
++}
++
+ /* Card status through CMD13; also proves the command path works at all. */
+ static int
+ md_card_status(uint32_t *status, uint32_t rca)
