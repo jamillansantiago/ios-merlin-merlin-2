@@ -1673,3 +1673,10 @@ workflows registered despite containing the YAML files; empty commit
   `verify-bootimg.py` PASS 7/7. Not flashed: `fastboot devices` empty because
   the phone is still sitting in the v61 frozen kernel; user must reboot back
   to fastboot and confirm the v62 flash.
+- **v62 FLASHED (user confirmed, 2026-12-19)**: `fastboot flash boot
+  out/shim-boot-merlin-v62-vtimer.img` -> Sending OKAY (0.503 s), Writing
+  OKAY (0.226 s); `fastboot reboot` OKAY. (First `fastboot devices` raced
+  enumeration; flash waited and found the phone.) Screen observation
+  pending: expect `MERLIN TIMER: tick ... intid=27` then `SWEET PHASE:
+  spllo done` and the post-AMFI phase markers; next wall should be named
+  explicitly by `SWEET PHASE:` or `MERLIN MSDC:` (expected: M2 MSDC/rootfs).
