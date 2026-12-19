@@ -1759,3 +1759,54 @@ workflows registered despite containing the YAML files; empty commit
   the possible 30 s IORTC wait). Next photo: expect `SWEET CPU: ...`,
   `SWEET PHASE: vm_set_restrictions/kperf_init_early done`, bsd_init
   copyright, then MSDC GPT/root or the next named wall.
+- **v63 screen result (2026-12-19) — CPU/kperf wall GONE, root hook ran;
+  MSDC read returns ETIMEDOUT**: v63 reached the copyright/`bsd_init`
+  path and `IOFindBSDRoot`; `MERLIN MSDC` root hook ran and panicked with
+  `IOFindBSDRoot: MERLIN MSDC root msdcroot0 unavailable: 60
+  @IOKitBSDInit.cpp:783` (60 = ETIMEDOUT from `md_read_sectors()`), panic
+  caller `0xffffffe0007a438e8`, backtrace includes `_bsd_init +0x5b4` and
+  `_kernel_bootstrap_thread +0x608`. So the SweetCPU `ARM,v8` match and
+  CMD16 skip worked past the earlier frontier; the first storage data
+  transfer (DMA read of LBA 1 GPT header) timed out. No detailed MSDC
+  register line was visible on the screen before the panic.
+- **Patch 0100** (`xnu/patches/0100-merlin-msdc-stop-pio-fallback.patch`,
+  commit `7ee8a24`; `validate-repo.py` PASS 98 patches 0001-0100):
+  - `bsd/dev/merlin_msdc.c`: `BOUNCE_BLOCKS 127u` / `BOUNCE_SIZE 65024`
+    (single BD length is 16 bits without the 64 GiB DMA extension; old
+    64 KiB bounce overflowed the field).
+  - `md_wait_idle()` now waits for both `SDC_STS_CMDBUSY` and
+    `SDC_STS_SDCBUSY`.
+  - `md_stop_transmission()` sends CMD12 (`R1B`, `MSDC_STOP_BIT`) after
+    multi-block DMA/PIO reads and on multi-block data errors.
+  - `md_pio_read()` FIFO/PIO fallback (sets `MSDC_CFG_PIO`, clears FIFO via
+    `MSDC_FIFOCS_CLR`, drains `MSDC_RXDATA` in 32-bit words using
+    `MSDC_FIFOCS_RXCNT` bytes, checks data/DMA errors, waits `XFER_COMPL`,
+    sends CMD12 for multi-block).
+  - `md_dma_read()` keeps DMA primary, clears command IRQ bits after
+    CMDRDY, adds `md_dump_state()` two-line register/GPD/BD failure dumps,
+    verbose `MERLIN MSDC: CMD%u cmd ok` / `DMA xfer ok` / `DMA stop ok`
+    checkpoints for the first 3 reads, and CMD12 stop after multi-block.
+  - `md_read_sectors()` tries DMA unless `md.use_pio`; on the first DMA
+    failure logs `MERLIN MSDC: DMA read lba ... failed ..., retrying in
+    PIO`, sets sticky `md.use_pio`, and retries the same read in PIO.
+- **xnu run 50493893101 SUCCESS (2026-12-19)** at commit `7ee8a24`
+  (8m3s, patch-skip guard green). Downloaded `xnu-kernel` artifact to
+  `out/kernel-0100/`; `kernel.development.sweet` SHA256
+  `c5833b3253dafbf3bbf5ab9142b1792d903195082979a0464806c77e14054f95`
+  (17,239,488 bytes). Strings confirm `DMA read lba`, `PIO read lba`,
+  `DMA data stalled`, `PIO data stalled`, `PIO CMD`, `DMA xfer ok`,
+  `DMA stop ok`, `CMD12 stop failed`.
+- **v64 image built + verified (NOT flashed)**: `out/shim-boot-merlin-v64-msdc-stop-pio.img`
+  SHA256 `d2bed74e79679d5668c1869a31f148a4a96848d230f008247553a31f1dedc66e`
+  (16,822,272 bytes; payload `out/payload-v64.bin` SHA256
+  `46fd84af8e4968311afb759185cf9d005ad5f21d53c35e94cbb2201b77e81444`).
+  Same shim (`288cf8b1...`), ADT (`dbe93043...`), stock DTB
+  (`50e9f024...`), cloned stock header, and cmdline as v63:
+  `debug=0xc serial=3 cpus=1 keepsyms=1 -enable_kprintf_spam -noprogress
+  msdcprobe=1 rd=msdcroot0 nointr_consio=1`. `verify-bootimg.py` PASS 7/7.
+  Phone is sitting in the v63 panic, not fastboot: user must reboot it to
+  fastboot and explicitly confirm before `fastboot flash boot` v64. Next
+  photo should show `MERLIN MSDC: probe` / `IOFindBSDRoot` lines with
+  either `CMD17 cmd ok` + `CMD17 DMA xfer ok` (DMA path works now), or
+  `DMA CMD timeout`/`DMA data stalled` dump + `retrying in PIO` + PIO
+  result. No other partition will be touched.
