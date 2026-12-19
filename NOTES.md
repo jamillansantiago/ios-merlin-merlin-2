@@ -1810,3 +1810,11 @@ workflows registered despite containing the YAML files; empty commit
   either `CMD17 cmd ok` + `CMD17 DMA xfer ok` (DMA path works now), or
   `DMA CMD timeout`/`DMA data stalled` dump + `retrying in PIO` + PIO
   result. No other partition will be touched.
+- **v64 FLASHED (user confirmed "listo, flashea", 2026-12-19)**:
+  `fastboot flash boot out/shim-boot-merlin-v64-msdc-stop-pio.img` ->
+  Sending OKAY (0.492 s), Writing OKAY (0.223 s); `fastboot reboot` OKAY.
+  Device serial `06502f0c0405`; image SHA256 verified before flashing
+  (`d2bed74e...`). No other partition touched. Screen observation pending:
+  wait >=60 s (possible IORTC timeout), then capture the `MERLIN MSDC:`
+  lines and any panic. Expected: CMD17 cmd ok + DMA xfer ok, GPT ok, part
+  list, probe result; or DMA failure dump + `retrying in PIO` + PIO result.
