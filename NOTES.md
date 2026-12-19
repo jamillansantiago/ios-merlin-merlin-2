@@ -1611,3 +1611,22 @@ workflows registered despite containing the YAML files; empty commit
   let xnu.yml build, download `kernel.development.sweet`, package v61 with
   `nointr_consio=1 msdcprobe=1 rd=msdcroot0`, then flash only after explicit
   user confirmation.
+- **Auth fix + CI build**: re-authenticated `gh` (classic OAuth token with
+  `repo`/`workflow`); pushed local `main` (`6c3a6fd..f1f3011`) and
+  dispatched xnu.yml manually. **xnu run 50398366827 SUCCESS** (2026-12-19,
+  commit `f1f3011`). Artifact `xnu-kernel` downloaded to
+  `out/kernel-0097/`: `kernel.development.sweet` SHA256
+  `58215cb70eeebf8331b31abf71cdeca0f5ed420c03ad342cace553c5365908f2`
+  (17,239,320 bytes). Strings confirm `SWEET HOOK: sub=%u %p arg=%p rank=%d`,
+  `SWEET PHASE: spllo done`, `MERLIN IRQ: other intid=%u`.
+- **v61 boot image built locally (NOT flashed yet)**:
+  `out/shim-boot-merlin-v61-frontier.img`, SHA256
+  `b39b80ab6295752dca02548b3269017da6243bd4fe26d2d61090ffeb438e2308`
+  (16,822,272 bytes; shim re-extracted from v60 = `288cf8b1…`, payload
+  `out/payload-v61.bin` `ae7ec661…`, ADT `dbe93043…`, local stock header
+  `8e7f156a…` / DTB `50e9f024…`); cmdline
+  `debug=0xc serial=3 cpus=1 keepsyms=1 -enable_kprintf_spam -noprogress
+  msdcprobe=1 rd=msdcroot0 nointr_consio=1`. `verify-bootimg.py` PASS 7/7
+  (exact cmdline asserted). `fastboot devices` shows `06502f0c0405`.
+  Next: explicit user confirmation, `fastboot flash boot` this image,
+  reboot and read the last visible line (`SWEET HOOK:` or `SWEET PHASE:`).
