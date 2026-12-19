@@ -1662,3 +1662,14 @@ workflows registered despite containing the YAML files; empty commit
   - CI xnu run **50469962737** dispatched (commit `cbb704e`); await build
     then package v62 (same shim/DTB/header/ADT, cmdline unchanged from v61)
     and verify; flash only after explicit user confirmation.
+- **xnu run 50469962737 SUCCESS (2026-12-19)** at commit `cbb704e` (0098
+  applied; skip guard green). Artifact `out/kernel-0098/kernel.development.sweet`
+  SHA256 `5ddf947d0c505066439da29fe87184b0a3c7b013268934716adb6982d6d5de72`.
+  **v62 image built + verified**: `out/shim-boot-merlin-v62-vtimer.img`
+  SHA256 `e358e14c202d75b5783a285fdea22ee972edfc7f6f60d84509b6dc94e5256a72`
+  (16,822,272 bytes; payload `out/payload-v62.bin`
+  `0b135fe9221a303531dd926d7aa79cbcb80a9fd7aa290e9c02c7e54db213f896`,
+  same shim/ADT/DTB/header/cmdline as v61 with `nointr_consio=1`).
+  `verify-bootimg.py` PASS 7/7. Not flashed: `fastboot devices` empty because
+  the phone is still sitting in the v61 frozen kernel; user must reboot back
+  to fastboot and confirm the v62 flash.
