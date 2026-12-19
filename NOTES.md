@@ -1818,3 +1818,25 @@ workflows registered despite containing the YAML files; empty commit
   wait >=60 s (possible IORTC timeout), then capture the `MERLIN MSDC:`
   lines and any panic. Expected: CMD17 cmd ok + DMA xfer ok, GPT ok, part
   list, probe result; or DMA failure dump + `retrying in PIO` + PIO result.
+- **v64 boot + panic (2026-12-19)**: `fastboot flash boot out/shim-boot-merlin-v64-msdc-stop-pio.img` -> OK.
+  Kernel bootue alcanzó `bsd_init`/`IOFindBSDRoot` pero panico en `_zone_id_require_ro_panic`:
+  `zone_require_ro failed: address not in a ro zone (addr: 0) @zalloc.c:7081`,
+  `Nested panic count exceeds limit 5, machine will reset or spin`.
+  Esto es un PROGRESO: ya no panic en `IOFindBSDRoot: unavailable: 60` (v63),
+  sino que el driver MSDC lee los datos (DMA/PIO works), pero falla en la zona RO de IOKit
+  después de haber montado el rootfs. Las direcciones simbolizadas rastrean el flujo:
+  `_buf_meta_bread` / `_bio_doread` / `_buf_getblk` / `_allocbuf` / `_kmem_alloc_guard_internal`
+  / `_kernel_memory_populate_object_and_unlock` / `_vm_page_insert_internal/wired`.
+
+- **Causa probable**: las lecturas PIO en `md_pio_read` pueden no invaliar el cache después de
+  escribir en `MDCX_RXDATA`. El patch 0100 tiene `flush_dcache64` en `md_dma_read` pero
+  revisar si también se necesita en la ruta PIO (la zona RO requiere direcciones físicas
+  coherentes/alineadas).
+
+- **Próximo paso**: capturar la próxima pantalla de panic (foto) y volver a ejecutar
+  `macho-symbolize.py` contra el kernel 0100 para confirmar la dirección exacta y el
+  fallo de alineación/ mapa de la zona RO. Considerar agregar `flush_dcache64` en
+  `md_pio_read` o verificar que la tabla GPT/HFS+ leída sea coherente con las expectativas
+  de zona RO del kernel.
+
+- **No tocar particiones distintas a `boot`**. `backup/stock-boot.img` es la imagen de restauración.
