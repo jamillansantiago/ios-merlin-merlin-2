@@ -1752,3 +1752,10 @@ workflows registered despite containing the YAML files; empty commit
     `IOKitInitializeTime()` wait for absent IORTC (working vtimer should
     time it out), then `IOFindBSDRoot` -> `merlin_msdc` skips CMD16 and logs
     LBA0/GPT/partition results. Wait at least ~60 s before judging it stuck.
+- **v63 FLASHED (user confirmed, 2026-12-19)**: `fastboot flash boot
+  out/shim-boot-merlin-v63-cpu-msdc.img` -> Sending OKAY (0.492 s), Writing
+  OKAY (0.236 s); `fastboot reboot` OKAY. Device serial `06502f0c0405`;
+  no other partition touched. Screen observation pending (wait >=60 s for
+  the possible 30 s IORTC wait). Next photo: expect `SWEET CPU: ...`,
+  `SWEET PHASE: vm_set_restrictions/kperf_init_early done`, bsd_init
+  copyright, then MSDC GPT/root or the next named wall.
