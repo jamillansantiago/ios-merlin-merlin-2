@@ -1637,3 +1637,28 @@ workflows registered despite containing the YAML files; empty commit
   a `SWEET HOOK: sub=16 ...` (hung inside that EARLY_BOOT hook) or a
   `SWEET PHASE: ... done` marker (hung in the next silent step). No other
   partition was touched; `backup/stock-boot.img` remains the restore image.
+- **v61 screen result (2026-12-19): ROOT CAUSE FOUND — timer PPI27 storm
+  at first `spllo()`**. Log shows every `SWEET HOOK: sub=16 ...` up through
+  the AMFI hook, then `MERLIN IRQ: other intid=27` repeated 8 times (the
+  0097 cap) and no `SWEET PHASE: spllo done`. So AMFI itself completed; the
+  first user-visible wall was immediately after `spllo()` enabling IRQs.
+  PPI 27 is the architected **virtual timer** (DT
+  `virtual-timer-intid=27`), but `sleh_irq` classified it as "other",
+  proving `sweet_timer_intid` was **30** (physical) from the 0096 probe's
+  `istatus && !vpend` branch. That branch misread ISPENDR0 during
+  `pe_init_fiq` and switched the whole timer path to physical PPI30, while
+  hardware actually delivers PPI27; the unhandled level timer then storms
+  on every EOI and starves the boot thread (v60's static screen at AMFI was
+  this invisible storm).
+- **Patch 0098** (`xnu/patches/0098-merlin-virtual-timer-fix.patch`,
+  commit `cbb704e`; validate-repo PASS 96 patches):
+  - `pexpert/arm/pe_fiq.c`: remove the physical-timer fallback selection
+    and the PPI30 enable; keep `sweet_timer_intid = sweet_vtimer_intid`
+    (DT value 27) and `sweet_timer_is_phys = 0`; probe stays diagnostic
+    only and still restores CNTV state.
+  - `osfmk/arm64/sleh.c`: timer branch accepts `intid ==
+    sweet_timer_intid || intid == sweet_vtimer_intid` (defensive, so PPI27
+    is never routed to the "other" handler).
+  - CI xnu run **50469962737** dispatched (commit `cbb704e`); await build
+    then package v62 (same shim/DTB/header/ADT, cmdline unchanged from v61)
+    and verify; flash only after explicit user confirmation.
