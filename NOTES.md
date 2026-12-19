@@ -1630,3 +1630,10 @@ workflows registered despite containing the YAML files; empty commit
   (exact cmdline asserted). `fastboot devices` shows `06502f0c0405`.
   Next: explicit user confirmation, `fastboot flash boot` this image,
   reboot and read the last visible line (`SWEET HOOK:` or `SWEET PHASE:`).
+- **v61 FLASHED (user confirmed 2026-12-19)**: `fastboot flash boot
+  out/shim-boot-merlin-v61-frontier.img` -> Sending OKAY (0.475 s),
+  Writing OKAY (0.217 s); `fastboot reboot` OKAY. Device was
+  `06502f0c0405`. Screen observation pending: the last visible line must be
+  a `SWEET HOOK: sub=16 ...` (hung inside that EARLY_BOOT hook) or a
+  `SWEET PHASE: ... done` marker (hung in the next silent step). No other
+  partition was touched; `backup/stock-boot.img` remains the restore image.
