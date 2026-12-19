@@ -1859,3 +1859,32 @@ workflows registered despite containing the YAML files; empty commit
 - **Siguiente paso**: considerar agregar `flush_dcache64` en la ruta PIO de `md_pio_read`, o agregar inicialización de `thread_group` en `bsd_init`/`kernel_bootstrap` antes de montar HFS+. Probar reinstanteando con `md.use_pio` desactivado forzadamente para ver si el DMA puro resuelve el assertion.
 
 - **No tocar particiones distintas a `boot`**. `backup/stock-boot.img` es la imagen de restauración.
+- **v64 boot + panic thread_group assertion (2026-12-19, con flush_dcache64)**: tras flashear `out/shim-boot-merlin-v65-msdc-stop-pio.img` (con patch 0100 + flush_dcache64 en md_pio_read), el kernel bootue pasó `IOFindBSDRoot` (ya no ETIMEDOUT MSDC), alcanzó `bsd_init`, montó HFS+ y creó threads, pero panico en `thread_group.c:171 Assertion failed: thread->thread_group != NULL`.
+
+  Esto es un **cambio de naturaleza**: el problema ya no es de lectura de storage (resuelto por patch 0100), sino de **inicialización de la estructura `thread_group`** durante la creación de threads en el montaje de HFS+.
+
+  El `Far` del panic cambió de `0x0` a `0x8` después de agregar `flush_dcache64`, sugiriendo un pequeño efecto de coherencia de cache, pero el problema raíz es que el puntero `thread_group` no se está configurando al crear threads durante `bsd_init` / montaje de HFS+.
+
+  Línea de llamada clave:
+  `_panic_with_options` → `_thread_resolve_and_enforce_thread_group_hierarchy_if_needed.cold.1` (la assertion!) → scheduler → `_hfsUnmount` → `_hfs_MountHFSPlusVolume` → `_hfs_mountfs` → `_hfs_mount` → `_vfs_mountroot` → `_kernel_bootstrap_thread + 0x608`
+
+  Registros del panic:
+  - ESR: 0x96000005 (Data Abort)
+  - Far: 0x0000000000000008 (cambió de 0x0 después de flush_dcache64)
+  - pc: 0xffffffe0007352e74
+  - lr: 0xffffffe0007aa86b8 (panic_with_options)
+  - x2: 0x0000000000000000 (puntero nulo - coherente con assertion fallando)
+
+- **Posibles causas para thread_group assertion**:
+  1. El `thread_group` necesita ser creado/asignado antes de que se pueda crear el thread
+  2. La llamada a `thread_create` o función similar no está pasando el `thread_group` correcto
+  3. Hay una bandera o condición de inicialización que falta en `bsd_init` o `kernel_bootstrap`
+
+- **Siguientes pasos probables**:
+  - **Probar `md.use_pio=0`**: Forzar solo DMA (quitar fallback PIO) para ver si el problema es específicamente en la ruta PIO
+  - **Inspeccionar `bsd_init` / `kernel_bootstrap`**: Verificar si falta inicialización de `thread_group` antes de montar HFS+
+  - **Agregar inicialización de `thread_group`**: Podría necesitar una llamada de configuración temprana en el camino de inicio
+
+- **No tocar particiones distintas a `boot`**. `backup/stock-boot.img` es la imagen de restauración.
+
+- **NOTAS SOBRE EL PROGRESO**: El sistema ha avanzado de "imposible leer storage" (v63: ETIMEDOUT MSDC) a "storage mountable + threads creables" (v64: thread_group assertion). Cada muro superado representa progreso significativo en el port XNU a merlin.
