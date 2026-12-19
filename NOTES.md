@@ -1717,3 +1717,38 @@ workflows registered despite containing the YAML files; empty commit
   bsd_init marker to localize it. Note `IOKitInitializeTime()` waits up to
   30 s for `IORTC` (absent) — check whether that wait completes with the
   working vtimer (needs timer_call/wakeup path) or is the hidden stall.
+- **Patch 0099 + v63 image built (2026-12-19, NOT flashed yet)**:
+  - `xnu/patches/0099-merlin-cpu-match-skip-cmd16.patch` (commit `ab89943`;
+    `validate-repo.py` PASS 97 patches):
+    - `iokit/KernelConfigTables.cpp`: add SweetCPU entry
+      `IOProviderClass = IOPlatformDevice`, `IONameMatch = 'ARM,v8'`
+      (merlin CPU nodes carry compatible `mediatek,mt6768` + `ARM,v8`;
+      only CPU nodes have `ARM,v8`), keeping the sweet `qcom,kryo470` entry.
+    - `bsd/dev/merlin_msdc.c`: drop CMD16 from both `md_find_partition()`
+      and `merlin_msdc_probe()`; proceed straight to `md_read_sectors()`
+      (sector-addressed eMMC has fixed 512-byte blocks, SET_BLOCKLEN N/A);
+      probe now logs `skipping CMD16 (sector-addressed eMMC, fixed 512-byte block)`.
+    - `osfmk/kern/startup.c`: markers `SWEET PHASE: vm_set_restrictions
+      enter/done` and `SWEET PHASE: kperf_init_early enter/done`.
+    - `bsd/kern/bsd_init.c`: markers `SWEET PHASE: bsd_init function enter`
+      and `bsd_init throttle_init done` around `throttle_init()`.
+  - CI xnu run **50489946357** SUCCESS (9m10s, skip guard green), commit
+    `ab89943`. Downloaded `xnu-kernel` to `out/kernel-0099/`;
+    `kernel.development.sweet` SHA256
+    `879fe6609c48e9c0d17664211d1f29eea22150a6cda3b63e41fe652a5c515ed5`
+    (17,239,320 bytes). Strings confirm all new markers and `ARM,v8` entry.
+  - v63 image `out/shim-boot-merlin-v63-cpu-msdc.img`, SHA256
+    `bddbbae7cb34a15d182fb5c56b7e1731ebf7601a80af8ce483ec7640efba3886`
+    (16,822,272 bytes; payload `out/payload-v63.bin`
+    `f0eafd735c1332f42f7cd0385ce83f06bf65c4f9e019bba272399433ce2f76c3`).
+    Same shim `288cf8b1…`, ADT `dbe93043…`, stock DTB `50e9f024…`, stock
+    header/clone and cmdline as v62 (`... cpus=1 ... msdcprobe=1
+    rd=msdcroot0 nointr_consio=1`). `verify-bootimg.py` PASS 7/7.
+  - Not flashed: phone still running frozen v62 kernel; reboot to fastboot
+    and get explicit user confirmation before `fastboot flash boot` v63.
+    Expected v63 log: `SWEET CPU: requested=1 selected=1 (limit=8)` and
+    `cpu=0 ... came alive; SGI1 OK` (unblocks kperf/ml_wait_max_cpus), then
+    vm_set_restrictions/kperf/bsd_init markers + copyright, possibly a 30 s
+    `IOKitInitializeTime()` wait for absent IORTC (working vtimer should
+    time it out), then `IOFindBSDRoot` -> `merlin_msdc` skips CMD16 and logs
+    LBA0/GPT/partition results. Wait at least ~60 s before judging it stuck.
