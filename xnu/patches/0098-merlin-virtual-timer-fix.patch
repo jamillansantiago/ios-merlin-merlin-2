@@ -1,0 +1,146 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index ddfe1f5..114eef5 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1874,7 +1874,13 @@ sleh_irq(arm_saved_state_t *state)
+ 	if (intid >= 1020 && intid <= 1023) {
+ 		return; /* spurious */
+ 	}
+-	if (intid == sweet_timer_intid) {
++	/*
++	 * MERLIN (patch 0098): the v61 log showed PPI 27 arriving at sleh_irq
++	 * while sweet_timer_intid was 30 (the 0096 probe's wrong selection),
++	 * so it fell into the "other" branch and stormed. Accept the DT's
++	 * virtual timer PPI unconditionally as a timer interrupt.
++	 */
++	if (intid == sweet_timer_intid || intid == sweet_vtimer_intid) {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_TIMER);
+ 		cdp->cpu_decrementer = -1; /* Large */
+ 		/*
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 3aeecb4..b3ad043 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -21,10 +21,11 @@ MACHINE_TIMEOUT(gicr_wake_timeout_ns, "gicr-wake-timeout", GICR_WAKE_TIMEOUT_NS,
+ /* Phone default; QEMU virt wires the architected virtual timer to INTID 27. */
+ SECURITY_READ_ONLY_LATE(uint32_t) sweet_vtimer_intid = SWEET_VTIMER_INTID;
+ /*
+- * MERLIN (patch 0096): which architected timer this CPU really uses.
+- * Standard ARM numbering is 27 (virtual) / 30 (physical); Qualcomm's
+- * numbering is 19/16. The DT property picks the virtual one and the probe
+- * below may switch the pair to the physical timer.
++ * MERLIN (patch 0096, fixed by 0098): the architected timer INTID this CPU
++ * uses. The v61 boot proved the GIC delivers the virtual timer as PPI 27
++ * (repeated `MERLIN IRQ: other intid=27` after spllo), so the virtual timer
++ * is authoritative; the 0096 physical-timer fallback was based on a stale
++ * ISPENDR0 read during the pe_init_fiq probe and misclassified the storm.
+  */
+ #define SWEET_PHYS_TIMER_INTID 30
+ /* ~100 us of a 13 MHz timebase: long enough to latch, short enough to spin. */
+@@ -215,14 +216,13 @@ pe_init_fiq()
+ 			gicr_write32(GICR_IPRIORITYR0 + i, 0xA0A0A0A0);
+ 		}
+ 		/*
+-		 * MERLIN (patch 0096): enable both architected timer PPIs. Only the
+-		 * selected one is ever unmasked, so the spare cannot fire, but both
+-		 * are enabled so the probe below can switch sources without touching
+-		 * the redistributor again.
++		 * MERLIN (patch 0098): enable only the virtual timer PPI, as the
++		 * working baseline did. The 0096 attempt to also enable PPI 30 for
++		 * a physical fallback is gone: the v61 log proved PPI 27 is what
++		 * actually reaches this CPU.
+ 		 */
+ 		gicr_write32(GICR_ISENABLER0,
+-		    (1U << sweet_vtimer_intid) | (1U << SWEET_PHYS_TIMER_INTID) |
+-		    (1U << SWEET_IPI_SGI));
++		    (1U << sweet_vtimer_intid) | (1U << SWEET_IPI_SGI));
+ 	}
+ #else
+ 	if (gicr_pe_base != 0) {
+@@ -266,26 +266,24 @@ pe_init_fiq()
+ 
+ 	{
+ 		/*
+-		 * MERLIN (patch 0096): pick the timer source this CPU can actually
+-		 * receive. Two independent facts are measured instead of assumed:
+-		 *   ISTATUS  - the timebase counted down to the compare value;
+-		 *   ISPENDR0 - the GIC accepted that PPI as pending.
+-		 * If the virtual timer's PPI never becomes pending but the counter
+-		 * clearly fired, the virtual path is unusable here (secure/trapped
+-		 * timer, PPI owned by the other security state, ...). The physical
+-		 * timer is then probed once; if it pends, the whole timer path
+-		 * switches to it: sleh_irq accepts sweet_timer_intid and
+-		 * ml_set_decrementer arms the physical timer instead.
+-		 *
+-		 * Both PPIs were enabled above: only the selected timer is ever
+-		 * unmasked, so the spare stays silent.
++		 * MERLIN (patch 0096, diagnostics only after 0098): read back the
++		 * virtual timer PPI state, but never switch timer sources based on
++		 * it. The v61 run showed the virtual timer does reach the CPU as
++		 * PPI 27 (`MERLIN IRQ: other intid=27` storm in predecessor). The
++		 * old `istatus && !vpend` branch read ISPENDR0 too early / in the
++		 * wrong state, picked the physical timer (INTID 30), and left the
++		 * real PPI 27 unhandled. Keep sweet_timer_intid locked to the DT's
++		 * virtual-timer-intid and sweet_timer_is_phys = 0.
+ 		 */
+ 		uint64_t ctl_saved = __builtin_arm_rsr64("CNTV_CTL_EL0");
+ 		uint64_t cval_saved = __builtin_arm_rsr64("CNTV_CVAL_EL0");
+ 		uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
+-		uint32_t istatus = 0, vpend = 0, ppend = 0;
++		uint32_t istatus = 0, vpend = 0;
+ 		unsigned int spin;
+ 
++		sweet_timer_intid = sweet_vtimer_intid;
++		sweet_timer_is_phys = 0;
++
+ 		if (gicr_pe_base != 0) {
+ 			__builtin_arm_wsr64("CNTV_CVAL_EL0", now + SWEET_PPI_PROBE_TICKS);
+ 			__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE);
+@@ -295,42 +293,16 @@ pe_init_fiq()
+ 					break;
+ 				}
+ 			}
+-			vpend = gicr_read32(SWEET_GICR_ISPENDR0) & (1U << sweet_vtimer_intid);
+-
+-			if (istatus && !vpend) {
+-				/* Virtual PPI is dead here: try the physical timer PPI. */
+-				__builtin_arm_wsr64("CNTP_CVAL_EL0", now + SWEET_PPI_PROBE_TICKS);
+-				__builtin_arm_wsr64("CNTP_CTL_EL0", CNTP_CTL_EL0_ENABLE);
+-				for (spin = 0; spin < 130000; spin++) {
+-					if (__builtin_arm_rsr64("CNTP_CTL_EL0") & CNTP_CTL_EL0_ISTATUS) {
+-						break;
+-					}
+-					if (gicr_read32(SWEET_GICR_ISPENDR0) & (1U << SWEET_PHYS_TIMER_INTID)) {
+-						break;
+-					}
+-				}
+-				ppend = gicr_read32(SWEET_GICR_ISPENDR0) & (1U << SWEET_PHYS_TIMER_INTID);
+-				__builtin_arm_wsr64("CNTP_CTL_EL0", CNTP_CTL_EL0_IMASKED);
+-
+-				if (ppend) {
+-					sweet_timer_intid = SWEET_PHYS_TIMER_INTID;
+-					sweet_timer_is_phys = 1;
+-					/* Keep the unusable virtual timer from asserting. */
+-					__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_IMASKED);
+-					ctl_saved = CNTV_CTL_EL0_IMASKED;
+-				}
+-			}
++			vpend = gicr_read32(SWEET_GICR_ISPENDR0) & (1U << sweet_timer_intid);
+ 		}
+ 
+-		if (!sweet_timer_is_phys) {
+-			__builtin_arm_wsr64("CNTV_CVAL_EL0", cval_saved);
+-			__builtin_arm_wsr64("CNTV_CTL_EL0", ctl_saved);
+-		}
++		__builtin_arm_wsr64("CNTV_CVAL_EL0", cval_saved);
++		__builtin_arm_wsr64("CNTV_CTL_EL0", ctl_saved);
+ 		__builtin_arm_isb(ISB_SY);
+ 
+-		kprintf("MERLIN TIMER: gicr=%llx intid=%u phys=%u istatus=%u vpend=%u ppend=%u\n",
++		kprintf("MERLIN TIMER: gicr=%llx intid=%u phys=%u istatus=%u vpend=%u\n",
+ 		    (uint64_t)gicr_pe_base, sweet_timer_intid, sweet_timer_is_phys,
+-		    istatus, (uint32_t)!!vpend, (uint32_t)!!ppend);
++		    istatus, (uint32_t)!!vpend);
+ 	}
+ #else
+ 	// Enable the forwarding of the vtimer interrupt
