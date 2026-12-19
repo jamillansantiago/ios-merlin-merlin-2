@@ -1567,3 +1567,47 @@ workflows registered despite containing the YAML files; empty commit
   into a console panic before/around the first tick line. `nointr_consio`
   exists in `out/payload-v60.bin`. If a static screen is confirmed, add
   markers around the silent post-AMFI steps in a follow-up kernel.
+### Session 2026-12-19: static screen at AMFI confirmed -> patch 0097 (pending build)
+
+- User confirmed the v60 screen **stays fixed** at
+  `SWEET AMFI: built-in interface registered (XML entitlements)`: no panic
+  or further output below it. So the stall is after that AMFI hook
+  (`sweet_amfi_register`, which prints only after
+  `amfi_interface_register` returns). Candidates are remaining EARLY_BOOT
+  hooks and the silent steps right after the EARLY_BOOT loop: `spllo()`,
+  `initialize_screen()`, `vm_commpage_init()`, `vm_commpage_text_init()`,
+  `mac_policy_initmach()`, `vnguard_policy_init()`,
+  `trust_cache_runtime_init()` / `load_static_trust_cache()`, LOCKDOWN,
+  `OSKextRemoveKextBootstrap()`, `machine_lockdown()`.
+- Phone was connected in fastboot during the session; read-only
+  `fastboot oem dump_pllk_log` saved to
+  `out/merlin-lk-log-after-v60-20261219.txt` (gitignored). It shows
+  `boot_reason = 31` and the old pstore `wdt_status 0x2, fiq_step 0x21,
+  exp_type 0x2` record; no new usable kernel log.
+- **Patch 0097** (`xnu/patches/0097-merlin-boot-frontier-trace.patch`,
+  local commit `4718d43`):
+  - in `kernel_startup_initialize_upto`, print
+    `SWEET HOOK: sub=%u %p arg=%p rank=%d` before every hook with
+    `subsystem >= STARTUP_SUB_EARLY_BOOT` (inside EARLY_BOOT
+    `startup_phase` is 15 < 16 so printf is legal with IRQs off; the
+    LOCKDOWN pass runs with IRQs enabled);
+  - `SWEET PHASE:` markers after `spllo()`, `initialize_screen()`,
+    `vm_commpage_init()`, `vm_commpage_text_init()`,
+    `mac_policy_initmach()`, `vnguard_policy_init()`,
+    `trust_cache_runtime_init()`, `load_static_trust_cache()`, before/after
+    the LOCKDOWN hooks pass, `OSKextRemoveKextBootstrap()`,
+    `machine_lockdown()`;
+  - in `sleh_irq`, bounded (8) `MERLIN IRQ: other intid=%u` log for
+    non-timer/non-IPI IRQs.
+  - `tools/validate-repo.py` PASS (95 patches, 0001-0097).
+- **Blocker at end of session**: `git push origin main` and
+  `git push new-origin main` both return **403** (`Permission to
+  jamillansantiago/... denied to jamillansantiago`), and GitHub API write
+  returns `403 Resource not accessible by personal access token`. The `gh`
+  fine-grained PAT has no Contents write, so patch 0097 is **not yet on
+  GitHub**, CI xnu build for patch 0097 has not been dispatched, and no
+  v61 image exists yet. Next step: re-authenticate `gh` with repo contents
+  + workflows write, push `main` (4 local commits ahead of `origin/main`),
+  let xnu.yml build, download `kernel.development.sweet`, package v61 with
+  `nointr_consio=1 msdcprobe=1 rd=msdcroot0`, then flash only after explicit
+  user confirmation.
