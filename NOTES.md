@@ -1932,3 +1932,12 @@ _thread_group_init(PE_state.bootArgs, &thread_groups_enable);
 - **Next real test requires a CI-built kernel** that includes patch 0101. Local XNU rebuild is not possible here (no xcrun/Xcode toolchain) and WSL cross-compiler is banned by project policy.
 - Device state after v67: rebooted into kernel panic loop (fastboot not responding after reboot). User reported "same error" / in recovery context. Stock restore image remains `backup/stock-boot.img` (untouched).
 
+
+## CI build for 0101 (2026-12-23)
+
+- Pushed commit `bc30b85` (`xnu/patches/0101-merlin-thread-group-init.patch` + notes) to `main`.
+- Manually triggered xnu workflow (DEVELOPMENT/SWEET/macos 13.5): run **51432865609** (queued at trigger time).
+- After green: download `xnu-*-DEVELOPMENT-SWEET` artifact, repackage with:
+  - cmdline must include `thread_groups_enable=1` (harmless; init also reads defaults) and existing merlin args (`rd=msdcroot0 msdcprobe=1 nointr_consio=1 ...`)
+  - `python3 tools/mkpayload.py ...`, `python3 tools/mkbootimg-merlin.py ...`, `python3 tools/verify-bootimg.py ...` (all must pass)
+- Then `fastboot boot` / `fastboot flash boot` only with explicit user confirmation at the moment. Stock restore: `backup/stock-boot.img`.
