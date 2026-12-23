@@ -1922,3 +1922,13 @@ _thread_group_init(PE_state.bootArgs, &thread_groups_enable);
 
 **Note**: This is the final software initialization step needed for complete XNU boot on merlin. After this fix, the kernel should boot fully to userspace (or at least past the current panic frontier).
 
+
+## v67 flash (2026-12-23, local packaging test - did NOT include source fix)
+
+- Flashed `out/shim-boot-merlin-v67-thread-group-init.img` (payload v67, cmdline includes `thread_groups_enable=1`).
+- **Result: same panic as before** (`thread_group.c:171 Assertion failed: thread->thread_group != NULL`, same class as v64).
+- **Why same panic**: the v67 image was packaged from the existing prebuilt kernel `out/kernel-0100/kernel.development.sweet` (old binary). The `_thread_group_init()` source change was made in `/tmp/opencode/chk/bsd/kern/bsd_init.c` only and was **not compiled into that kernel binary**. So the flashed kernel did not contain the fix. This was a packaging/pipeline test, not a fix test.
+- **Patch 0101 corrected**: `xnu/patches/0101-merlin-thread-group-init.patch` now calls `thread_group_init()` with no arguments (matching the actual symbol/signature observed in the v64 kernel: `_thread_group_init` takes void, reads boot args internally via PE_parse_boot_argn/PE_get_default). Previous draft used a wrong 2-arg signature; fixed before push.
+- **Next real test requires a CI-built kernel** that includes patch 0101. Local XNU rebuild is not possible here (no xcrun/Xcode toolchain) and WSL cross-compiler is banned by project policy.
+- Device state after v67: rebooted into kernel panic loop (fastboot not responding after reboot). User reported "same error" / in recovery context. Stock restore image remains `backup/stock-boot.img` (untouched).
+
